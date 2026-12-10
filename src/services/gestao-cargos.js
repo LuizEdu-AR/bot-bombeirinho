@@ -520,7 +520,7 @@ async function handleGestao(interaction) {
         if (!m || hasAnyRole(m, admins))
             return interaction.reply({ content: 'Membro não encontrado ou protegido contra exoneração.', ...ephemeral });
         dismissalDrafts.set(dismissalKey(interaction), { target, reason, createdAt: Date.now() });
-        return interaction.reply({ content: `**Confirme a exoneração**\n**Bombeiro:** <@${target}>\n**Motivo:** ${reason}\n\nSerão retiradas a patente e o cargo Bombeiros. Os cursos serão mantidos e suas certificações preservadas.`, components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`gest:confirmdismiss:${target}`).setLabel('Confirmar exoneração').setStyle(ButtonStyle.Danger), new ButtonBuilder().setCustomId('gest:cancel').setLabel('Cancelar').setStyle(ButtonStyle.Secondary))], allowedMentions: { parse: [] }, ...ephemeral });
+        return interaction.reply({ content: `**Confirme a exoneração**\n**Bombeiro:** <@${target}>\n**Motivo:** ${reason}\n\nSerão retiradas a patente e o cargo Bombeiros. O cargo Visitante será atribuído. Os cursos serão mantidos e suas certificações preservadas.`, components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`gest:confirmdismiss:${target}`).setLabel('Confirmar exoneração').setStyle(ButtonStyle.Danger), new ButtonBuilder().setCustomId('gest:cancel').setLabel('Cancelar').setStyle(ButtonStyle.Secondary))], allowedMentions: { parse: [] }, ...ephemeral });
     }
     if (id.startsWith('gest:confirmdismiss:') && interaction.isButton()) {
         const target = id.split(':')[2], draft = dismissalDrafts.get(dismissalKey(interaction));
@@ -540,19 +540,40 @@ async function handleGestao(interaction) {
         const ref = reg(interaction.guildId, target), existing = await ref.get();
         if (existing.data()?.status === 'dismissed')
             return interaction.editReply({ content: 'Este usuário já consta como exonerado. Nenhuma alteração foi feita.', components: [] });
+        // O cargo Visitante já está configurado como roles.convidado.
+        const visitorRole = await interaction.guild.roles.fetch(roles.convidado).catch(() => null);
+        const needsVisitor = !m.roles.cache.has(roles.convidado);
+        if (!visitorRole || (needsVisitor && !visitorRole.editable))
+            return interaction.editReply({ content: 'Cargo Visitante indisponível ou acima da hierarquia do bot. Nenhum cargo foi alterado.', components: [] });
+        const auditReason = `Exoneração por ${interaction.user.id}: ${draft.reason.slice(0, 150)}`;
+        let visitorAdded = false;
         try {
+            if (needsVisitor) {
+                await m.roles.add(visitorRole.id, auditReason);
+                visitorAdded = true;
+            }
             if (toRemove.length)
-                await m.roles.remove(toRemove, `Exoneração por ${interaction.user.id}: ${draft.reason.slice(0, 150)}`);
+                await m.roles.remove(toRemove, auditReason);
         }
         catch (err) {
             console.error('[Gestão] Exoneração:', err);
-            return interaction.editReply({ content: 'Falha ao remover cargos. Verifique a hierarquia e as permissões do bot.', components: [] });
+            let rollbackWarning = '';
+            if (visitorAdded) {
+                try {
+                    await m.roles.remove(visitorRole.id, 'Reversão de exoneração não concluída');
+                }
+                catch (rollbackErr) {
+                    console.error('[Gestão] Reversão do cargo Visitante:', rollbackErr);
+                    rollbackWarning = ' Não foi possível reverter o cargo Visitante.';
+                }
+            }
+            return interaction.editReply({ content: `Falha ao alterar cargos. Verifique a hierarquia, as permissões e os cargos atuais do membro.${rollbackWarning}`, components: [] });
         }
         const data = { status: 'dismissed', dismissedBy: interaction.user.id, dismissalReason: draft.reason, dismissedAt: admin.firestore.FieldValue.serverTimestamp(), previousRanks, previousCourses, courseCertifications: [...new Set([...(Array.isArray(existing.data()?.courseCertifications) ? existing.data().courseCertifications : []), ...previousCourses])], previousRoleIds: toRemove, returnEligibleUntilLeave: true, updatedAt: admin.firestore.FieldValue.serverTimestamp() };
         let storageWarning = '';
         try {
             await ref.set(data, { merge: true });
-            await log(interaction, target, 'dismissed', { reason: draft.reason, removedRoleIds: toRemove, previousRanks, previousCourses });
+            await log(interaction, target, 'dismissed', { reason: draft.reason, removedRoleIds: toRemove, previousRanks, previousCourses, addedRoleIds: visitorAdded ? [visitorRole.id] : [] });
         }
         catch (err) {
             console.error('[Gestão] Persistência exoneração:', err);
@@ -571,7 +592,7 @@ async function handleGestao(interaction) {
             announceWarning = '\n⚠️ Cargos removidos, mas não foi possível publicar no canal de Exoneração.';
         }
         await reconcileTeamRank(interaction.guild, target, 'dismissed', interaction.user.id).catch(err => console.error('[Equipes] Sincronização após exoneração:', err));
-        return interaction.editReply({ content: `Exoneração de <@${target}> processada.${storageWarning}${announceWarning}`, components: [], allowedMentions: { parse: [] } });
+        return interaction.editReply({ content: `Exoneração de <@${target}> processada. Cargo Visitante atribuído ou mantido.${storageWarning}${announceWarning}`, components: [], allowedMentions: { parse: [] } });
     }
     return interaction.reply({ content: 'Ação de Gestão de Cargos desconhecida.', ...ephemeral });
 }
