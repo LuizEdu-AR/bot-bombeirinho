@@ -261,45 +261,48 @@ async function handleGestao(interaction) {
         const target = id.split(':')[2], rank = interaction.values[0];
         if (!rankKeys.includes(rank))
             return interaction.update({ content: 'Patente inválida.', components: [] });
-        return interaction.update({ content: `Confirma alterar a patente de <@${target}> para **${rankOptions.find(r => r.value === rank).label}**? A patente anterior será removida.`, components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`gest:rankconfirm:${target}:${rank}`).setLabel('Confirmar mudança').setStyle(ButtonStyle.Danger), new ButtonBuilder().setCustomId('gest:cancel').setLabel('Cancelar').setStyle(ButtonStyle.Secondary))], allowedMentions: { parse: [] } });
+        return interaction.update({ content: `Confirma alterar a patente de <@${target}> para **${rankOptions.find(r => r.value === rank).label}**? A patente anterior será removida, o cargo Bombeiros será garantido e o cargo Visitante será retirado.`, components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`gest:rankconfirm:${target}:${rank}`).setLabel('Confirmar mudança').setStyle(ButtonStyle.Danger), new ButtonBuilder().setCustomId('gest:cancel').setLabel('Cancelar').setStyle(ButtonStyle.Secondary))], allowedMentions: { parse: [] } });
     }
     if (id.startsWith('gest:rankconfirm:') && interaction.isButton()) {
         await interaction.deferUpdate();
         const [, , target, rank] = id.split(':');
         if (!rankKeys.includes(rank))
             return interaction.editReply({ content: 'Patente inválida.', components: [] });
-        const m = await memberFor(interaction, target);
+        const m = await interaction.guild.members.fetch({ user: target, force: true }).catch(() => null);
         if (!m)
             return interaction.editReply({ content: 'Membro não encontrado.', components: [] });
         if (hasAnyRole(m, admins) || m.roles.cache.has(roles.manutencao))
             return interaction.editReply({ content: 'Por segurança, não é possível alterar a patente de administradores por este painel.', components: [] });
         const previous = rankKeys.filter(k => m.roles.cache.has(roles[k]));
-        if (previous.length === 1 && previous[0] === rank)
-            return interaction.editReply({ content: 'O membro já possui essa patente.', components: [] });
-        const removed = previous.filter(k => k !== rank).map(k => roles[k]);
+        const toAdd = [roles[rank], roles.bombeiros].filter(role => !m.roles.cache.has(role));
+        const toRemove = [...previous.filter(k => k !== rank).map(k => roles[k]), roles.convidado].filter(role => m.roles.cache.has(role));
+        if (!toAdd.length && !toRemove.length)
+            return interaction.editReply({ content: 'O membro já possui essa patente e os cargos Bombeiros e Visitante estão corretos.', components: [] });
         try {
-            if (!m.roles.cache.has(roles[rank]))
-                await m.roles.add(roles[rank], `Mudança de patente por ${interaction.user.id}`);
-            if (removed.length)
-                await m.roles.remove(removed, `Mudança de patente por ${interaction.user.id}`);
+            const changedRoles = await Promise.all([...new Set([...toAdd, ...toRemove])].map(role => interaction.guild.roles.fetch(role)));
+            if (!m.manageable || changedRoles.some(role => !role?.editable))
+                return interaction.editReply({ content: 'Não foi possível alterar os cargos: confira a hierarquia e a permissão Gerenciar Cargos do bot. Nenhum cargo foi alterado.', components: [] });
+            // Uma única atualização preserva cursos e demais cargos não envolvidos.
+            const desired = [...new Set([...m.roles.cache.keys(), ...toAdd])].filter(role => role !== interaction.guild.id && !toRemove.includes(role));
+            await m.roles.set(desired, `Mudança de patente por ${interaction.user.id}`);
         }
         catch (err) {
             console.error('[Gestão] Alterar patente:', err);
             return interaction.editReply({ content: 'Não foi possível concluir a mudança de patente. Confira a hierarquia e as permissões do bot; verifique também os cargos atuais do membro.', components: [] });
         }
         try {
-            const updated = await memberFor(interaction, target);
+            const updated = await interaction.guild.members.fetch({ user: target, force: true }).catch(() => null);
             if (updated)
                 await saveSnapshot(updated, 'manual_rank_change');
             await reg(interaction.guildId, target).set({ patentes: [rank], updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
-            await log(interaction, target, 'manual_rank_change', { previous, newRank: rank });
+            await log(interaction, target, 'manual_rank_change', { previous, newRank: rank, addedRoleIds: toAdd, removedRoleIds: toRemove });
         }
         catch (err) {
             console.error('[Gestão] Registrar mudança de patente:', err);
             return interaction.editReply({ content: 'Patente alterada no Discord, mas houve falha ao registrar no Firebase. Confira o log antes de repetir.', components: [] });
         }
         await reconcileTeamRank(interaction.guild, target, rank, interaction.user.id).catch(err => console.error('[Equipes] Sincronização após promoção:', err));
-        return interaction.editReply({ content: `Patente de <@${target}> atualizada para **${rankOptions.find(r => r.value === rank).label}**.`, components: [], allowedMentions: { parse: [] } });
+        return interaction.editReply({ content: `Patente de <@${target}> atualizada para **${rankOptions.find(r => r.value === rank).label}**. Cargo Bombeiros garantido e Visitante removido.`, components: [], allowedMentions: { parse: [] } });
     }
     if (id === 'gest:cancel') {
         restorationDrafts.delete(dismissalKey(interaction));
